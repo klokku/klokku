@@ -49,7 +49,7 @@ func RegisterRoutes(r *mux.Router, deps *Dependencies, cfg config.Application) {
 
 	// Events
 	r.HandleFunc("/api/event", deps.CurrentEventHandler.StartEvent).Methods("POST")
-	r.HandleFunc("/api/event/current/start", deps.CurrentEventHandler.ModifyCurrentEventStartTime).Methods("PATCH")
+	r.HandleFunc("/api/event/current/start", deps.CurrentEventHandler.ModifyCurrentEventStartTime).Methods("PATCH", "PUT")
 	r.HandleFunc("/api/event/current/notes", deps.CurrentEventHandler.ModifyCurrentEventNotes).Methods("PATCH")
 	r.HandleFunc("/api/event/current", deps.CurrentEventHandler.GetCurrentEvent).Methods("GET")
 

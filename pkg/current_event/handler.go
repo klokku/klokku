@@ -147,6 +147,7 @@ func (e *EventHandler) GetCurrentEvent(w http.ResponseWriter, r *http.Request) {
 // @Failure 403 {string} string "User not found"
 // @Failure 404 {string} string "No current event"
 // @Router /api/event/current/start [patch]
+// @Router /api/event/current/start [put]
 // @Security XUserId
 func (e *EventHandler) ModifyCurrentEventStartTime(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")

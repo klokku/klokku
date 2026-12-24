@@ -1147,6 +1147,66 @@
             }
         },
         "/api/event/current/start": {
+            "put": {
+                "description": "Update the start time of the currently running event",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "CurrentEvent"
+                ],
+                "summary": "Modify current event start time",
+                "parameters": [
+                    {
+                        "description": "Start time in RFC3339 format",
+                        "name": "startTime",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "startTime": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/current_event.CurrentEventDTO"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request",
+                        "schema": {
+                            "$ref": "#/definitions/rest.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "User not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No current event",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "XUserId": []
+                    }
+                ]
+            },
             "patch": {
                 "description": "Update the start time of the currently running event",
                 "consumes": [
