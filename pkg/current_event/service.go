@@ -109,44 +109,34 @@ func (s *EventServiceImpl) ModifyCurrentEventStartTime(ctx context.Context, newS
 		return CurrentEvent{}, ErrNoCurrentEvent
 	}
 
-	var previousEvents []calendar.Event
-	if newStartTime.After(currentEvent.StartTime) { // Moving the current event start time forward
-		previousEvents, err = s.calendar.GetLastEvents(ctx, 1)
-		if err != nil {
-			return CurrentEvent{}, err
-		}
-	} else { // Moving the current event start time backward
-		previousEvents, err = s.calendar.GetEvents(ctx, newStartTime, time.Now())
-		if err != nil {
-			return CurrentEvent{}, err
-		}
-	}
-
-	if len(previousEvents) > 0 {
-		previousEvent := previousEvents[0] // the most early one
-		otherEvents := previousEvents[1:]  // the rest between previousEvent and currentEvent that need to be deleted
-
-		for _, event := range otherEvents {
-			log.Debugf("Deleting event %v from calendar", event)
-			err := s.calendar.DeleteEvent(ctx, event.UID)
-			if err != nil {
-				return CurrentEvent{}, err
-			}
-		}
-
-		previousEvent.EndTime = newStartTime
-		log.Debugf("Modifying event %v in calendar", previousEvent)
-		_, err := s.calendar.ModifyEvent(ctx, previousEvent)
-		if err != nil {
-			return CurrentEvent{}, err
-		}
-
+	if newStartTime.After(currentEvent.StartTime) {
+		err = s.extendPreviousEvent(ctx, newStartTime)
 	} else {
-		log.Debug("No previous calendar events found to modify/delete")
+		err = s.calendar.ClearPeriod(ctx, newStartTime, currentEvent.StartTime)
+	}
+	if err != nil {
+		return CurrentEvent{}, err
 	}
 
 	currentEvent.StartTime = newStartTime
 	return s.repo.ReplaceCurrentEvent(ctx, userId, currentEvent)
+}
+
+func (s *EventServiceImpl) extendPreviousEvent(ctx context.Context, newEndTime time.Time) error {
+	previousEvents, err := s.calendar.GetLastEvents(ctx, 1)
+	if err != nil {
+		return err
+	}
+	if len(previousEvents) == 0 {
+		log.Debug("No previous calendar event found to modify")
+		return nil
+	}
+
+	previousEvent := previousEvents[0]
+	previousEvent.EndTime = newEndTime
+	log.Debugf("Modifying event %v in calendar", previousEvent)
+	_, err = s.calendar.ModifyEvent(ctx, previousEvent)
+	return err
 }
 
 func (s *EventServiceImpl) ModifyCurrentEventNotes(ctx context.Context, notes string) (CurrentEvent, error) {

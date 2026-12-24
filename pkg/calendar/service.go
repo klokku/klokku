@@ -408,6 +408,51 @@ func calculateStickyEventsChanges(overlappingEvents []Event, event Event) ([]Eve
 	return eventsToModify, eventsToDelete, eventsToCreate
 }
 
+func (s *Service) ClearPeriod(ctx context.Context, from time.Time, to time.Time) error {
+	userId, err := user.CurrentId(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get current user: %w", err)
+	}
+	err = s.repo.WithTransaction(ctx, func(repo Repository) error {
+		events, err := repo.GetEvents(ctx, userId, from, to)
+		if err != nil {
+			return fmt.Errorf("failed to get events: %w", err)
+		}
+		eventsToShorten, eventsToDelete := calculateClearPeriodChanges(events, from, to)
+		for _, e := range eventsToShorten {
+			if _, err := repo.UpdateEvent(ctx, userId, e); err != nil {
+				return fmt.Errorf("failed to shorten event: %w", err)
+			}
+		}
+		for _, e := range eventsToDelete {
+			if err := repo.DeleteEvent(ctx, userId, e.UID); err != nil {
+				return fmt.Errorf("failed to delete event: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to perform transaction: %w", err)
+	}
+	return nil
+}
+
+func calculateClearPeriodChanges(events []Event, from time.Time, to time.Time) (eventsToShorten []Event, eventsToDelete []Event) {
+	for _, event := range events {
+		if !event.StartTime.Before(to) || !event.EndTime.After(from) {
+			// Only touches the period
+			continue
+		}
+		if event.StartTime.Before(from) {
+			event.EndTime = from
+			eventsToShorten = append(eventsToShorten, event)
+		} else {
+			eventsToDelete = append(eventsToDelete, event)
+		}
+	}
+	return eventsToShorten, eventsToDelete
+}
+
 func (s *Service) GetLastEvents(ctx context.Context, limit int) ([]Event, error) {
 	userId, err := user.CurrentId(ctx)
 	if err != nil {

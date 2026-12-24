@@ -75,3 +75,11 @@ func (c *CalendarProvider) DeleteEvent(ctx context.Context, eventUid string) err
 	}
 	return cal.DeleteEvent(ctx, eventUid)
 }
+
+func (c *CalendarProvider) ClearPeriod(ctx context.Context, from time.Time, to time.Time) error {
+	cal, err := c.getCalendar(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get calendar when clearing period: %w", err)
+	}
+	return cal.ClearPeriod(ctx, from, to)
+}

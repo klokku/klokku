@@ -1107,3 +1107,43 @@ func TestService_ModifyStickyEvent_Validation(t *testing.T) {
 		})
 	}
 }
+
+func TestService_ClearPeriod_ChangesNothingOnError(t *testing.T) {
+	service, ctx, teardown := setupServiceTest(t)
+	defer teardown()
+	from := time.Date(2026, 1, 1, 10, 0, 0, 0, location)
+	to := from.Add(time.Hour)
+	for _, start := range []time.Time{from.Add(-30 * time.Minute), from.Add(20 * time.Minute)} {
+		_, err := service.AddEvent(ctx, Event{
+			Summary: "Event", StartTime: start, EndTime: start.Add(40 * time.Minute), Metadata: EventMetadata{BudgetItemId: 101},
+		})
+		require.NoError(t, err)
+	}
+	before, err := service.GetEvents(ctx, from.Add(-time.Hour), to)
+	require.NoError(t, err)
+	service.repo = &failingDeleteRepository{service.repo}
+
+	err = service.ClearPeriod(ctx, from, to)
+
+	require.ErrorIs(t, err, errDeleteFailed)
+	after, err := service.GetEvents(ctx, from.Add(-time.Hour), to)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+var errDeleteFailed = errors.New("delete failed")
+
+// failingDeleteRepository fails on deletes, also inside a transaction.
+type failingDeleteRepository struct {
+	Repository
+}
+
+func (r *failingDeleteRepository) WithTransaction(ctx context.Context, fn func(repo Repository) error) error {
+	return r.Repository.WithTransaction(ctx, func(repo Repository) error {
+		return fn(&failingDeleteRepository{repo})
+	})
+}
+
+func (r *failingDeleteRepository) DeleteEvent(context.Context, int, string) error {
+	return errDeleteFailed
+}
