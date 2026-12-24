@@ -21,6 +21,8 @@ type Repository interface {
 	GetLastEvents(ctx context.Context, userId int, limit int) ([]Event, error)
 	UpdateEvent(ctx context.Context, userId int, event Event) (Event, error)
 	DeleteEvent(ctx context.Context, userId int, eventId string) error
+	// ClearPeriod ends events that started before the period where it begins, and deletes events that started within it.
+	ClearPeriod(ctx context.Context, userId int, from, to time.Time) error
 	GetEarliestEventTimeForBudgetItems(ctx context.Context, userId int, budgetItemIds []int) (time.Time, bool, error)
 }
 
@@ -242,6 +244,22 @@ func (r *repositoryImpl) DeleteEvent(ctx context.Context, userId int, eventUid s
 	rowsAffected := result.RowsAffected()
 	if rowsAffected == 0 {
 		return fmt.Errorf("no event found with uid %s for user %d", eventUid, userId)
+	}
+	return nil
+}
+
+func (r *repositoryImpl) ClearPeriod(ctx context.Context, userId int, from, to time.Time) error {
+	// One statement, so that all changes are saved or none.
+	query := `WITH shortened AS (
+					UPDATE calendar_event SET end_time = $2
+					WHERE user_id = $1 AND start_time < $2 AND end_time > $2
+				)
+				DELETE FROM calendar_event
+				WHERE user_id = $1 AND start_time >= $2 AND start_time < $3`
+	if _, err := r.getQueryer().Exec(ctx, query, userId, from, to); err != nil {
+		err := fmt.Errorf("could not clear period: %w", err)
+		log.Error(err)
+		return err
 	}
 	return nil
 }

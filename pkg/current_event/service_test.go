@@ -2,6 +2,7 @@ package current_event
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -713,6 +714,47 @@ func TestModifyCurrentEventStartTime_MovedBack(t *testing.T) {
 			assert.Equal(t, test.want, got)
 		})
 	}
+}
+
+func TestModifyCurrentEventStartTime_CanBeRepeatedAfterFailedSave(t *testing.T) {
+	_, ctx, teardown := setupServiceTest(t)
+	defer teardown()
+	noon := time.Date(2025, time.December, 20, 12, 0, 0, 0, location)
+	newStart := noon.Add(-10 * time.Minute)
+	clock.SetNow(noon.Add(30 * time.Minute))
+	cal := calendar.NewStubCalendar()
+	repo := &failingSaveRepository{Repository: newStubEventRepository()}
+	service := &EventServiceImpl{repo: repo, calendar: cal, clock: clock}
+	_, err := service.StartNewEvent(ctx, CurrentEvent{StartTime: noon, PlanItem: PlanItem{BudgetItemId: 99, Name: "Current"}})
+	require.NoError(t, err)
+	_, err = cal.AddEvent(ctx, calendar.Event{Summary: "Previous", StartTime: noon.Add(-time.Hour), EndTime: noon})
+	require.NoError(t, err)
+
+	repo.err = errors.New("save failed")
+	_, err = service.ModifyCurrentEventStartTime(ctx, newStart)
+	require.ErrorIs(t, err, repo.err)
+
+	repo.err = nil
+	modified, err := service.ModifyCurrentEventStartTime(ctx, newStart)
+
+	require.NoError(t, err)
+	assert.Equal(t, newStart, modified.StartTime)
+	events, err := cal.GetEvents(ctx, noon.Add(-24*time.Hour), noon.Add(24*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, newStart, events[0].EndTime)
+}
+
+type failingSaveRepository struct {
+	Repository
+	err error
+}
+
+func (r *failingSaveRepository) ReplaceCurrentEvent(ctx context.Context, userId int, event CurrentEvent) (CurrentEvent, error) {
+	if r.err != nil {
+		return CurrentEvent{}, r.err
+	}
+	return r.Repository.ReplaceCurrentEvent(ctx, userId, event)
 }
 
 func TestModifyCurrentEventNotes(t *testing.T) {

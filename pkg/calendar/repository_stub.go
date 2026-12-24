@@ -194,6 +194,42 @@ func (r *RepositoryStub) DeleteEvent(ctx context.Context, userId int, eventId st
 	return nil
 }
 
+func (r *RepositoryStub) ClearPeriod(ctx context.Context, userId int, from, to time.Time) error {
+	events, err := r.GetEvents(ctx, userId, from, to)
+	if err != nil {
+		return err
+	}
+	eventsToShorten, eventsToDelete := calculateClearPeriodChanges(events, from, to)
+	for _, e := range eventsToShorten {
+		if _, err := r.UpdateEvent(ctx, userId, e); err != nil {
+			return err
+		}
+	}
+	for _, e := range eventsToDelete {
+		if err := r.DeleteEvent(ctx, userId, e.UID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// calculateClearPeriodChanges does for the stubs what the real repository does in SQL.
+func calculateClearPeriodChanges(events []Event, from time.Time, to time.Time) (eventsToShorten []Event, eventsToDelete []Event) {
+	for _, event := range events {
+		if !event.StartTime.Before(to) || !event.EndTime.After(from) {
+			// Only touches the period
+			continue
+		}
+		if event.StartTime.Before(from) {
+			event.EndTime = from
+			eventsToShorten = append(eventsToShorten, event)
+		} else {
+			eventsToDelete = append(eventsToDelete, event)
+		}
+	}
+	return eventsToShorten, eventsToDelete
+}
+
 // Helper method to set transaction error (for testing transaction rollback)
 func (r *RepositoryStub) SetTransactionError(err error) {
 	r.mu.Lock()
