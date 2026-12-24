@@ -118,3 +118,18 @@ func (c *StubCalendar) DeleteEvent(ctx context.Context, eventUid string) error {
 	delete(c.data, eventUid)
 	return nil
 }
+
+func (c *StubCalendar) ClearPeriod(ctx context.Context, from time.Time, to time.Time) error {
+	events, err := c.GetEvents(ctx, from, to)
+	if err != nil {
+		return err
+	}
+	eventsToShorten, eventsToDelete := calculateClearPeriodChanges(events, from, to)
+	for _, e := range eventsToShorten {
+		c.data[e.UID] = e
+	}
+	for _, e := range eventsToDelete {
+		delete(c.data, e.UID)
+	}
+	return nil
+}

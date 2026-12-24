@@ -569,3 +569,84 @@ func TestRepositoryImpl_DeleteEvent(t *testing.T) {
 	assert.Len(t, finalEvents, 1)
 	assert.Equal(t, allEvents[0].UID, finalEvents[0].UID)
 }
+
+func TestRepositoryImpl_ClearPeriod(t *testing.T) {
+	noon := time.Date(2025, time.December, 20, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return noon.Add(time.Duration(minutes) * time.Minute) }
+	type period struct{ From, To int }
+
+	// The cleared period is from 10 minutes before noon to noon.
+	tests := []struct {
+		name  string
+		event period
+		want  []period
+	}{
+		{"keeps an event that ended before the period", period{-60, -20}, []period{{-60, -20}}},
+		{"keeps an event that ended when the period begins", period{-60, -10}, []period{{-60, -10}}},
+		{"shortens an event that ended within the period", period{-60, -5}, []period{{-60, -10}}},
+		{"shortens an event that ended with the period", period{-60, 0}, []period{{-60, -10}}},
+		{"shortens an event that continues after the period", period{-60, 20}, []period{{-60, -10}}},
+		{"deletes an event that started when the period begins", period{-10, -5}, nil},
+		{"deletes an event that covers exactly the period", period{-10, 0}, nil},
+		{"deletes an event within the period", period{-8, -5}, nil},
+		{"deletes an event that continues after the period", period{-5, 20}, nil},
+		{"keeps an event that started when the period ends", period{0, 10}, []period{{0, 10}}},
+		{"keeps an event that started after the period", period{10, 20}, []period{{10, 20}}},
+	}
+
+	ctx, repository, userId := setupTestRepository(t)
+	getPeriods := func(t *testing.T) []period {
+		events, err := repository.GetEvents(ctx, userId, at(-120), at(120))
+		require.NoError(t, err)
+		var periods []period
+		for _, e := range events {
+			periods = append(periods, period{int(e.StartTime.Sub(noon).Minutes()), int(e.EndTime.Sub(noon).Minutes())})
+		}
+		return periods
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stored, err := repository.StoreEvent(ctx, userId, createTestEvent("Event", at(test.event.From), at(test.event.To), 123))
+			require.NoError(t, err)
+
+			require.NoError(t, repository.ClearPeriod(ctx, userId, at(-10), noon))
+			assert.Equal(t, test.want, getPeriods(t))
+
+			// A repeated request finds nothing left to change.
+			require.NoError(t, repository.ClearPeriod(ctx, userId, at(-10), noon))
+			assert.Equal(t, test.want, getPeriods(t))
+
+			if test.want != nil {
+				require.NoError(t, repository.DeleteEvent(ctx, userId, stored.UID))
+			}
+		})
+	}
+
+	t.Run("deletes nothing when the period is empty", func(t *testing.T) {
+		_, err := repository.StoreEvent(ctx, userId, createTestEvent("Event", noon, at(10), 123))
+		require.NoError(t, err)
+
+		require.NoError(t, repository.ClearPeriod(ctx, userId, noon, noon))
+		assert.Equal(t, []period{{0, 10}}, getPeriods(t))
+	})
+
+	t.Run("keeps events of other users", func(t *testing.T) {
+		require.NoError(t, repository.ClearPeriod(ctx, userId+1, at(-60), at(60)))
+		assert.Equal(t, []period{{0, 10}}, getPeriods(t))
+	})
+
+	t.Run("allows the same request at the same time", func(t *testing.T) {
+		for i := 0; i < 10; i++ {
+			_, err := repository.StoreEvent(ctx, userId, createTestEvent("Event", at(-5), noon, 123))
+			require.NoError(t, err)
+			results := make(chan error, 2)
+			for range 2 {
+				go func() { results <- repository.ClearPeriod(ctx, userId, at(-10), noon) }()
+			}
+			require.NoError(t, <-results)
+			require.NoError(t, <-results)
+			assert.Equal(t, []period{{0, 10}}, getPeriods(t))
+		}
+	})
+}

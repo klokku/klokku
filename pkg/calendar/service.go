@@ -408,6 +408,17 @@ func calculateStickyEventsChanges(overlappingEvents []Event, event Event) ([]Eve
 	return eventsToModify, eventsToDelete, eventsToCreate
 }
 
+func (s *Service) ClearPeriod(ctx context.Context, from time.Time, to time.Time) error {
+	userId, err := user.CurrentId(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get current user: %w", err)
+	}
+	if err := s.repo.ClearPeriod(ctx, userId, from, to); err != nil {
+		return fmt.Errorf("failed to clear period: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) GetLastEvents(ctx context.Context, limit int) ([]Event, error) {
 	userId, err := user.CurrentId(ctx)
 	if err != nil {

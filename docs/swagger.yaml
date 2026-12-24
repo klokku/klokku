@@ -1299,6 +1299,44 @@ paths:
       summary: Modify current event start time
       tags:
       - CurrentEvent
+    put:
+      consumes:
+      - application/json
+      description: Update the start time of the currently running event
+      parameters:
+      - description: Start time in RFC3339 format
+        in: body
+        name: startTime
+        required: true
+        schema:
+          properties:
+            startTime:
+              type: string
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/current_event.CurrentEventDTO'
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/rest.ErrorResponse'
+        "403":
+          description: User not found
+          schema:
+            type: string
+        "404":
+          description: No current event
+          schema:
+            type: string
+      security:
+      - XUserId: []
+      summary: Modify current event start time
+      tags:
+      - CurrentEvent
   /api/integrations/clickup/auth:
     delete:
       description: Disconnect and disable the ClickUp integration

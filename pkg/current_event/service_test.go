@@ -2,14 +2,17 @@ package current_event
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/klokku/klokku/internal/event_bus"
 	"github.com/klokku/klokku/internal/utils"
 	"github.com/klokku/klokku/pkg/calendar"
 	"github.com/klokku/klokku/pkg/user"
+	"github.com/klokku/klokku/pkg/weekly_plan"
 	"github.com/stretchr/testify/require"
 
 	"github.com/stretchr/testify/assert"
@@ -616,6 +619,142 @@ func TestModifyCurrentEventStartTime(t *testing.T) {
 		assert.Equal(t, currentDayEvent1.StartTime, currentDayCalEvent1.StartTime)
 		assert.Equal(t, currentDayEvent1.StartTime.Add(time.Duration(7-1)*time.Hour), currentDayCalEvent1.EndTime)
 	})
+}
+
+func TestModifyCurrentEventStartTime_MovedBack(t *testing.T) {
+	noon := time.Date(2025, time.December, 20, 12, 0, 0, 0, location)
+	at := func(minutes int) time.Time { return noon.Add(time.Duration(minutes) * time.Minute) }
+	type entry struct {
+		Name     string
+		From, To time.Time
+	}
+
+	// The current event starts at noon and is moved back to 10 minutes before noon.
+	tests := []struct {
+		name      string
+		existing  []entry
+		notInPlan bool
+		want      []entry
+	}{
+		{
+			name:     "removes an event that started after the new start time",
+			existing: []entry{{"First today", at(-5), at(0)}},
+			want:     nil,
+		},
+		{
+			name:     "removes all events that started after the new start time",
+			existing: []entry{{"First today", at(-9), at(-6)}, {"Second", at(-6), at(-3)}, {"Third", at(-3), at(0)}},
+			want:     nil,
+		},
+		{
+			name:     "keeps an event that ended before the new start time",
+			existing: []entry{{"Morning", at(-120), at(-60)}, {"Short", at(-5), at(0)}},
+			want:     []entry{{"Morning", at(-120), at(-60)}},
+		},
+		{
+			name:     "removes an event that started exactly at the new start time",
+			existing: []entry{{"Morning", at(-120), at(-10)}, {"Short", at(-10), at(0)}},
+			want:     []entry{{"Morning", at(-120), at(-10)}},
+		},
+		{
+			name:     "shortens an event that was running at the new start time and removes later ones",
+			existing: []entry{{"Morning", at(-120), at(-5)}, {"Short", at(-5), at(0)}},
+			want:     []entry{{"Morning", at(-120), at(-10)}},
+		},
+		{
+			name:     "keeps an event entered manually after the current event started",
+			existing: []entry{{"Morning", at(-120), at(0)}, {"Manual", at(10), at(20)}},
+			want:     []entry{{"Morning", at(-120), at(-10)}, {"Manual", at(10), at(20)}},
+		},
+		{
+			name:      "shortens an event whose item is no longer in the weekly plan",
+			existing:  []entry{{"Removed from plan", at(-120), at(0)}},
+			notInPlan: true,
+			want:      []entry{{"Removed from plan", at(-120), at(-10)}},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// The real calendar service, because the stub accepts events that end before they start.
+			_, ctx, teardown := setupServiceTest(t)
+			defer teardown()
+			clock.SetNow(at(30))
+			plan := func(context.Context, time.Time) ([]weekly_plan.WeeklyPlanItem, error) {
+				var items []weekly_plan.WeeklyPlanItem
+				if test.notInPlan {
+					return items, nil
+				}
+				for i, e := range test.existing {
+					items = append(items, weekly_plan.WeeklyPlanItem{BudgetItemId: i + 1, Name: e.Name})
+				}
+				return items, nil
+			}
+			cal := calendar.NewService(calendar.NewRepositoryStub(), event_bus.NewEventBus(), plan)
+			service := &EventServiceImpl{repo: newStubEventRepository(), calendar: cal, clock: clock}
+			_, err := service.StartNewEvent(ctx, CurrentEvent{StartTime: at(0), PlanItem: PlanItem{BudgetItemId: 99, Name: "Current"}})
+			require.NoError(t, err)
+			for i, e := range test.existing {
+				_, err := cal.AddEvent(ctx, calendar.Event{
+					Summary: e.Name, StartTime: e.From, EndTime: e.To, Metadata: calendar.EventMetadata{BudgetItemId: i + 1},
+				})
+				require.NoError(t, err)
+			}
+
+			modified, err := service.ModifyCurrentEventStartTime(ctx, at(-10))
+
+			require.NoError(t, err)
+			assert.Equal(t, at(-10), modified.StartTime)
+			events, err := cal.GetEvents(ctx, at(-24*60), at(24*60))
+			require.NoError(t, err)
+			var got []entry
+			for _, e := range events {
+				got = append(got, entry{e.Summary, e.StartTime, e.EndTime})
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestModifyCurrentEventStartTime_CanBeRepeatedAfterFailedSave(t *testing.T) {
+	_, ctx, teardown := setupServiceTest(t)
+	defer teardown()
+	noon := time.Date(2025, time.December, 20, 12, 0, 0, 0, location)
+	newStart := noon.Add(-10 * time.Minute)
+	clock.SetNow(noon.Add(30 * time.Minute))
+	cal := calendar.NewStubCalendar()
+	repo := &failingSaveRepository{Repository: newStubEventRepository()}
+	service := &EventServiceImpl{repo: repo, calendar: cal, clock: clock}
+	_, err := service.StartNewEvent(ctx, CurrentEvent{StartTime: noon, PlanItem: PlanItem{BudgetItemId: 99, Name: "Current"}})
+	require.NoError(t, err)
+	_, err = cal.AddEvent(ctx, calendar.Event{Summary: "Previous", StartTime: noon.Add(-time.Hour), EndTime: noon})
+	require.NoError(t, err)
+
+	repo.err = errors.New("save failed")
+	_, err = service.ModifyCurrentEventStartTime(ctx, newStart)
+	require.ErrorIs(t, err, repo.err)
+
+	repo.err = nil
+	modified, err := service.ModifyCurrentEventStartTime(ctx, newStart)
+
+	require.NoError(t, err)
+	assert.Equal(t, newStart, modified.StartTime)
+	events, err := cal.GetEvents(ctx, noon.Add(-24*time.Hour), noon.Add(24*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, newStart, events[0].EndTime)
+}
+
+type failingSaveRepository struct {
+	Repository
+	err error
+}
+
+func (r *failingSaveRepository) ReplaceCurrentEvent(ctx context.Context, userId int, event CurrentEvent) (CurrentEvent, error) {
+	if r.err != nil {
+		return CurrentEvent{}, r.err
+	}
+	return r.Repository.ReplaceCurrentEvent(ctx, userId, event)
 }
 
 func TestModifyCurrentEventNotes(t *testing.T) {
