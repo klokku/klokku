@@ -1,0 +1,4 @@
+[tools]
+go = "1.26.1"
+golangci-lint = "2.11.3"
+"go:github.com/swaggo/swag/cmd/swag" = "1.16.6"

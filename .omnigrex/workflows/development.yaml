@@ -1,0 +1,196 @@
+# The development Workflow: a Work Item to a reviewed Change Proposal.
+#
+# A Developer implements the Work Item and opens a Change Proposal, a CI gate
+# waits for its checks with a repair loop, and a Reviewer approves it or
+# requests changes in a change loop. A person who requests changes starts the
+# loop, too, also after the work completed. Every agent Stage can ask the
+# humans a question or declare itself blocked, a stuck Work Item moves to
+# Human Handoff, and closing the Work Item stops the work. Merging the
+# approved Change Proposal is left to a person, and closes the Work Item.
+#
+# A person starts it on a Work Item in Omnigrex, or by adding the label
+# omnigrex:workflow:development to an Issue. The Stages run the Agent
+# Profiles named developer and reviewer of .omnigrex/team/.
+# It is a copy of the template of Omnigrex, which this guide explains:
+# https://github.com/jozala/omnigrex/blob/main/docs/repository-owners/development-workflow.md
+#
+#   development --proposal.published--> ci --ci.passed--> review --approved--> COMPLETED
+#                                       | ^                 |
+#                             ci.failed | | fix.published   | review.changes_requested
+#                                       v |                 v
+#                                     ci_fix          review_fix --fix.published--> ci
+#
+# The states and the active Stage show on the Linked Issue through its
+# labels, which Omnigrex keeps there while each state lasts: it adds a label
+# that someone removed and removes one that the state no longer has. The
+# three Developer Stages share the status omnigrex:developing, which stays
+# while a Stage waits for an answer to its question. A Work Item without a
+# Linked Issue skips the labels and runs all the same.
+#
+# Every agent outcome describes when to declare it; the agent's prompt lists
+# the descriptions. Omnigrex itself says in the conversation of the Work
+# Item, and on its Linked Issue, why it moved to Human Handoff and, for a
+# blocked Stage, what the agent said, without the deployment's credentials.
+version: 1
+
+states:
+  completed: {github_label: omnigrex:pr-ready}
+  human_handoff: {github_label: omnigrex:needs-human}
+  waiting_for_input: {github_label: omnigrex:waiting-for-input}
+
+stages:
+  development:
+    profile: developer
+    instructions: >-
+      Implement the Work Item and open one Change Proposal.
+      The requirement is the description of the Work Item - also when
+      Omnigrex wrote it, such as a published plan - together with what
+      humans wrote in its conversation.
+    inputs: [work_item]
+    status: {github_label: omnigrex:developing}
+    triggers:
+      - omnigrex_event: workflow.started
+    outcomes:
+      published:
+        kind: change_proposal_published
+        description: Declare once the Change Proposal you published implements the whole Work Item.
+        actions:
+          - omnigrex_event: proposal.published
+      needs_input:
+        kind: needs_human_input
+        description: Declare after you asked the humans a question with request_clarification and need their answer to continue.
+      blocked:
+        kind: blocked
+        description: Declare when you cannot continue without a human decision or intervention; your summary explains what you need.
+
+  # The CI gate waits for these checks of the pull request. Change a name here
+  # when you rename its job, or the gate waits for it until the deadline.
+  ci:
+    kind: github_checks
+    status: {github_label: omnigrex:waiting-for-ci}
+    checks:
+      - name: Run Tests
+      - name: lint
+    deadline: 2h
+    triggers:
+      - omnigrex_event: proposal.published
+      - omnigrex_event: fix.published
+      # A human push to the Change Proposal evaluates CI on the new head, and
+      # after the Attempt completed it starts a new Attempt here, so an
+      # approval never stands for a head it did not see. During a Human
+      # Handoff a push only moves the head, until a person resumes the work.
+      - github_push: change_proposal
+        reactivates: [completed]
+    outcomes:
+      passed:
+        actions:
+          - omnigrex_event: ci.passed
+      failed:
+        actions:
+          - omnigrex_event: ci.failed
+      # Without a timed_out outcome, a deadline hands the Work Item off.
+
+  ci_fix:
+    profile: developer
+    instructions: >-
+      Make the failing checks pass on the Change Proposal.
+      Start from the failing checks that the event reports, read their
+      diagnostics with get_check_runs and get_check_run_diagnostics, then the
+      CI runs and their job logs, and repair the cause rather than the
+      symptom.
+      Keep the substantive findings of earlier reviews addressed: a CI repair
+      is no review verdict and settles none of them.
+      The requirement is the description of the Work Item - also when
+      Omnigrex wrote it, such as a published plan - together with what
+      humans wrote in its conversation.
+    inputs: [work_item, change_proposal, event]
+    # Three repairs per Attempt; the fourth CI failure hands off.
+    status: {github_label: omnigrex:developing}
+    max_activations_per_attempt: 3
+    triggers:
+      - omnigrex_event: ci.failed
+    outcomes:
+      published:
+        kind: change_proposal_published
+        description: Declare once you published the fix that should make the failing checks pass.
+        actions:
+          - omnigrex_event: fix.published
+      needs_input:
+        kind: needs_human_input
+        description: Declare after you asked the humans a question with request_clarification and need their answer to continue.
+      blocked:
+        kind: blocked
+        description: Declare when you cannot continue without a human decision or intervention; your summary explains what you need.
+
+  review:
+    profile: reviewer
+    instructions: >-
+      Review the Change Proposal; approve it or request changes.
+      When the head changed since an earlier review, evaluate the current
+      head and check every earlier finding again rather than carrying a
+      stale verdict forward.
+      The requirement is the description of the Work Item - also when
+      Omnigrex wrote it, such as a published plan - together with what
+      humans wrote in its conversation.
+    inputs: [work_item, change_proposal, event]
+    status: {github_label: omnigrex:reviewing}
+    max_activations_per_attempt: 3
+    triggers:
+      - omnigrex_event: ci.passed
+    outcomes:
+      approved:
+        kind: review_approved
+        description: Declare after you approved the current head of the Change Proposal with submit_review.
+        ends_attempt: true
+      changes_requested:
+        kind: review_changes_requested
+        description: Declare after you requested changes on the current head of the Change Proposal with submit_review.
+        actions:
+          - omnigrex_event: review.changes_requested
+      needs_input:
+        kind: needs_human_input
+        description: Declare after you asked the humans a question with request_clarification and need their answer to continue.
+      blocked:
+        kind: blocked
+        description: Declare when you cannot continue without a human decision or intervention; your summary explains what you need.
+
+  review_fix:
+    profile: developer
+    instructions: >-
+      Address the requested changes on the Change Proposal.
+      The review that started this Stage is an agent's, which the event
+      reports, or a person's, which the review input holds.
+      Read every substantive finding of it, with its inline comments, and of
+      earlier reviews by agents and people before you revise the Change
+      Proposal, and address each one or explain with evidence why it does not
+      apply.
+      In your outcome summary, say what changed since the review and how each
+      finding was addressed.
+      The requirement is the description of the Work Item - also when
+      Omnigrex wrote it, such as a published plan - together with what
+      humans wrote in its conversation.
+    # The event is an agent's review, and the review a person's.
+    inputs: [work_item, change_proposal, {event: {optional: true}}, {review: {optional: true}}]
+    # Two fixes per Attempt, whoever requested the changes: the third
+    # changes-requested review hands off.
+    status: {github_label: omnigrex:developing}
+    max_activations_per_attempt: 2
+    triggers:
+      - omnigrex_event: review.changes_requested
+      # A person who requests changes, in the UI or on GitHub, starts this
+      # Stage, too, also in a new Attempt after the work completed. Remove
+      # this trigger to let a person's review start nothing.
+      - review: changes_requested
+        reactivates: [completed]
+    outcomes:
+      published:
+        kind: change_proposal_published
+        description: Declare once you published the changes that address the requested review.
+        actions:
+          - omnigrex_event: fix.published
+      needs_input:
+        kind: needs_human_input
+        description: Declare after you asked the humans a question with request_clarification and need their answer to continue.
+      blocked:
+        kind: blocked
+        description: Declare when you cannot continue without a human decision or intervention; your summary explains what you need.
