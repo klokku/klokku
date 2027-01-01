@@ -1,0 +1,7 @@
+version: 1
+image: ghcr.io/jozala/omnigrex/development@sha256:8226f7a159f1a640064bc3bb985882fa07ed85f6a854b1215cabae2450660996
+platform: linux/amd64
+requirements:
+  - hardware-isolation
+  - nested-containers
+  - tool-installation
